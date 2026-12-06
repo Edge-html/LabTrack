@@ -35,6 +35,7 @@ function getRequiredEnvironment() {
   if (!serviceAccount.project_id || !serviceAccount.client_email || !serviceAccount.private_key) {
     throw new HttpError(503, 'invalid-service-account', 'The Firebase service account setting is incomplete.');
   }
+  serviceAccount.private_key = String(serviceAccount.private_key).replace(/\\n/g, '\n');
 
   let appUrl;
   try {
@@ -113,26 +114,26 @@ function makeLabTrackActionUrl(generatedLink, appOrigin) {
   return actionUrl.toString();
 }
 
-async function reserveResendSlot(db, uid) {
-  const { FieldValue } = await import('firebase-admin/firestore');
+async function assertResendAllowed(db, uid) {
   const ref = db.collection('_privateAuthEmailLimits').doc(uid);
-  const now = Date.now();
+  const snapshot = await ref.get();
+  const previousSend = snapshot.get('lastVerificationEmailAt');
+  const lastSentAt = previousSend?.toMillis?.() || 0;
+  const remainingMs = MIN_RESEND_INTERVAL_MS - (Date.now() - lastSentAt);
+  if (remainingMs > 0) {
+    throw new HttpError(
+      429,
+      'verification-resend-too-soon',
+      'Please wait before requesting another verification email.',
+      { retryAfterSeconds: Math.ceil(remainingMs / 1000) },
+    );
+  }
+  return ref;
+}
 
-  await db.runTransaction(async (transaction) => {
-    const snapshot = await transaction.get(ref);
-    const previousSend = snapshot.get('lastVerificationEmailAt');
-    const lastSentAt = previousSend?.toMillis?.() || 0;
-    const remainingMs = MIN_RESEND_INTERVAL_MS - (now - lastSentAt);
-    if (remainingMs > 0) {
-      throw new HttpError(
-        429,
-        'verification-resend-too-soon',
-        'Please wait before requesting another verification email.',
-        { retryAfterSeconds: Math.ceil(remainingMs / 1000) },
-      );
-    }
-    transaction.set(ref, { lastVerificationEmailAt: FieldValue.serverTimestamp() }, { merge: true });
-  });
+async function recordResendSent(ref) {
+  const { FieldValue } = await import('firebase-admin/firestore');
+  await ref.set({ lastVerificationEmailAt: FieldValue.serverTimestamp() }, { merge: true });
 }
 
 export default async function handler(request, response) {
@@ -160,7 +161,7 @@ export default async function handler(request, response) {
 
     const { getFirestore } = await import('firebase-admin/firestore');
     const db = getFirestore(app);
-    await reserveResendSlot(db, user.uid);
+    const resendLimitRef = await assertResendAllowed(db, user.uid);
 
     const continueUrl = new URL('/verify-email', config.appOrigin).toString();
     const generatedLink = await adminAuth.generateEmailVerificationLink(user.email, {
@@ -234,6 +235,7 @@ export default async function handler(request, response) {
       });
     }
 
+    await recordResendSent(resendLimitRef);
     return response.status(200).json({ sent: true, delivery: 'labtrack' });
   } catch (error) {
     if (error instanceof HttpError) {

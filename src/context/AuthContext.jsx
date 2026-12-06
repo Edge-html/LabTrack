@@ -4,6 +4,7 @@ import {
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
   signOut,
+  sendEmailVerification,
   sendPasswordResetEmail,
   deleteUser,
   reload,
@@ -73,6 +74,37 @@ async function sendVerificationViaLabTrack(user) {
   error.code = payload.code || 'verification-email-send-failed';
   error.status = response.status;
   throw error;
+}
+
+const NON_FALLBACK_VERIFICATION_CODES = new Set([
+  'auth/too-many-requests',
+  'account-disabled',
+  'email-missing',
+  'missing-auth-token',
+]);
+
+async function sendVerificationWithFallback(user) {
+  try {
+    return await sendVerificationViaLabTrack(user);
+  } catch (error) {
+    if (NON_FALLBACK_VERIFICATION_CODES.has(error?.code)) {
+      throw error;
+    }
+    console.warn('LabTrack verification email endpoint unavailable; falling back to Firebase verification email:', error?.code || error?.message);
+  }
+
+  try {
+    await sendEmailVerification(user, {
+      url: `${window.location.origin}/verify-email`,
+      handleCodeInApp: false,
+    });
+    return { returnsToApp: true, delivery: 'firebase' };
+  } catch (error) {
+    if (error?.code !== 'auth/unauthorized-continue-uri') throw error;
+    console.warn('Verification redirect domain is not authorized; sending a Firebase default action link.');
+    await sendEmailVerification(user);
+    return { returnsToApp: false, delivery: 'firebase' };
+  }
 }
 
 async function sendPasswordResetWithFallback(email) {
@@ -159,7 +191,7 @@ export function AuthProvider({ children }) {
     let verificationDelivery = null;
     let verificationError = null;
     try {
-      const sendResult = await sendVerificationViaLabTrack(cred.user);
+      const sendResult = await sendVerificationWithFallback(cred.user);
       verificationReturnsToApp = sendResult.returnsToApp;
       verificationDelivery = sendResult.delivery;
     } catch (error) {
@@ -200,10 +232,9 @@ export function AuthProvider({ children }) {
       };
     }
 
-    // Record before sending so repeat logins do not hammer Firebase if it fails.
-    recordVerificationAttempt(user.uid);
     try {
-      const sendResult = await sendVerificationViaLabTrack(user);
+      const sendResult = await sendVerificationWithFallback(user);
+      recordVerificationAttempt(user.uid);
       if (sendResult.alreadyVerified) {
         await reload(user);
         if (user.emailVerified) return { needsVerification: false };
@@ -220,7 +251,7 @@ export function AuthProvider({ children }) {
       return {
         needsVerification: true,
         verificationSent: false,
-        verificationError: parseFirebaseError(error),
+        verificationError: error?.code?.startsWith('auth/') ? parseFirebaseError(error) : (error?.message || parseFirebaseError(error)),
       };
     }
   }
@@ -238,8 +269,9 @@ export function AuthProvider({ children }) {
   async function resendVerificationEmail() {
     if (!auth.currentUser) throw new Error('Sign in first to request a verification email.');
     if (userProfile?.role === 'admin') return { skipped: true };
+    const result = await sendVerificationWithFallback(auth.currentUser);
     recordVerificationAttempt(auth.currentUser.uid);
-    return sendVerificationViaLabTrack(auth.currentUser);
+    return result;
   }
 
   async function refreshAuthUser() {
