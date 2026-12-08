@@ -442,7 +442,7 @@ export default function Inventory() {
         )}
 
         {loading ? (
-          <TableSkeleton rows={6} cols={isAdmin ? 7 : 6} />
+          <TableSkeleton rows={6} cols={isAdmin ? 6 : 5} />
         ) : filtered.length === 0 ? (
           <div className="py-12 text-center text-gray-400">
             <Package size={32} className="mx-auto mb-2 opacity-30" />
@@ -454,7 +454,6 @@ export default function Inventory() {
               <thead>
                 <tr>
                   <th>Equipment Name</th>
-                  <th>Category</th>
                   <th>Laboratory</th>
                   <th>Available Qty</th>
                   <th>Total Qty</th>
@@ -466,7 +465,6 @@ export default function Inventory() {
                 {filtered.map(e => (
                   <tr key={e.id}>
                     <td data-label="Name" className="font-medium">{e.name}</td>
-                    <td data-label="Category">{e.category}</td>
                     <td data-label="Laboratory">
                       {e.lab ? (
                         <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ${e.lab === 'Physics Lab' ? 'bg-blue-50 text-blue-700' : 'bg-teal-50 text-teal-700'}`}>
